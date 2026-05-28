@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0F6E56">
+<title>Medistar Hospital OPD</title>
+<script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-database.js"></script>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto; background: #F0FBF7; }
+#root { max-width: 480px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; background: white; }
+.header { background: #0F6E56; color: white; padding: 16px; text-align: center; font-weight: 700; position: sticky; top: 0; z-index: 100; }
+.content { flex: 1; overflow-y: auto; padding: 16px; }
+button { padding: 12px; margin-bottom: 8px; width: 100%; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 15px; }
+.btn-primary { background: #0F6E56; color: white; }
+.btn-secondary { background: #E1F5EE; color: #0F6E56; border: 2px solid #0F6E56; }
+button:active { opacity: 0.8; }
+input, textarea { width: 100%; padding: 10px; margin-bottom: 12px; border: 1.5px solid #E5E7EB; border-radius: 8px; font-family: inherit; font-size: 14px; }
+textarea { resize: vertical; min-height: 80px; }
+.card { background: #F9FAFB; border: 1px solid #D1FAE5; border-radius: 10px; padding: 12px; margin-bottom: 8px; }
+.error { color: #DC2626; font-size: 12px; margin-bottom: 8px; }
+.success { background: #ECFDF5; border-left: 4px solid #10B981; padding: 12px; margin-bottom: 12px; border-radius: 6px; }
+label { display: block; font-size: 11px; font-weight: 700; color: #6B7280; margin-bottom: 6px; text-transform: uppercase; }
+.loading { text-align: center; padding: 20px; color: #6B7280; }
+ol { margin: 0; }
+li { margin-bottom: 4px; }
+ol ol { padding-left: 16px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+// ========== FIREBASE CONFIG ==========
+const firebaseConfig = {
+  apiKey: localStorage.getItem("FB_API_KEY") || "",
+  databaseURL: localStorage.getItem("FB_DATABASE_URL") || ""
+};
+
+let firebaseInitialized = false;
+
+console.log("🔥 Firebase Config Check:");
+console.log("API Key stored:", firebaseConfig.apiKey ? "✓ YES" : "✗ NO");
+console.log("DB URL stored:", firebaseConfig.databaseURL ? "✓ YES" : "✗ NO");
+
+if (firebaseConfig.apiKey && firebaseConfig.databaseURL) {
+  try {
+    console.log("🔥 Initializing Firebase...");
+    firebase.initializeApp(firebaseConfig);
+    firebaseInitialized = true;
+    console.log("✅ Firebase initialized successfully!");
+    console.log("DB URL:", firebaseConfig.databaseURL);
+  } catch (e) {
+    console.error("❌ Firebase init error:", e.message);
+    firebaseInitialized = false;
+  }
+} else {
+  console.log("⚠️ Firebase credentials not found. Showing setup screen.");
+}
+
+const C = { primary: "#0F6E56", light: "#E1F5EE", bg: "#F0FBF7", text: "#111827", muted: "#6B7280", red: "#DC2626" };
+
+let state = {
+  screen: "setup",
+  currentPatient: null,
+  selectedPatient: null,
+  form: { name: "", phone: "", city: "", address: "", complaint: "", duration: "", meds: "", allergies: "", notes: "", images: [] }
+};
+
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  Object.entries(attrs).forEach(([k, v]) => {
+    if (k === "style" && typeof v === "object") Object.assign(e.style, v);
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2).toLowerCase(), v);
+    else e[k] = v;
+  });
+  kids.flat().forEach(c => c && e.appendChild(typeof c === "string" ? document.createTextNode(c) : c));
+  return e;
+}
+
+async function fbWrite(path, data) {
+  if (!firebaseInitialized) return;
+  const db = firebase.database();
+  await db.ref(path).set(data);
+  console.log("✅ Written to Firebase:", path);
+}
+
+async function fbRead(path) {
+  if (!firebaseInitialized) return null;
+  const db = firebase.database();
+  const snapshot = await db.ref(path).get();
+  return snapshot.val();
+}
+
+function render() {
+  const root = document.getElementById("root");
+  root.innerHTML = "";
+
+  if (!firebaseInitialized) {
+    renderSetup();
+  } else if (state.screen === "landing") {
+    renderLanding();
+  } else if (state.screen === "patient") {
+    renderPatient();
+  } else if (state.screen === "admin") {
+    renderAdmin();
+  } else if (state.screen === "nursing") {
+    renderNursing();
+  }
+}
+
+function renderSetup() {
+  const root = document.getElementById("root");
+  root.appendChild(el("div", { className: "header" }, "🔧 Firebase Setup"));
+  
+  const content = el("div", { className: "content" });
+  const apiKeyI = el("input", { type: "text", placeholder: "Firebase API Key", value: localStorage.getItem("FB_API_KEY") || "" });
+  const dbUrlI = el("input", { type: "text", placeholder: "Firebase Database URL (https://xxx.firebasedatabase.app)", value: localStorage.getItem("FB_DATABASE_URL") || "" });
+  const err = el("div", { className: "error" });
+  const saveBtn = el("button", { className: "btn-primary", textContent: "✅ Save & Connect" });
+  
+  saveBtn.onclick = function() {
+    console.log("🔥 Save button clicked");
+    console.log("API Key:", apiKeyI.value ? "✓ Entered" : "✗ Empty");
+    console.log("DB URL:", dbUrlI.value ? "✓ Entered" : "✗ Empty");
+    
+    if (!apiKeyI.value || !dbUrlI.value) {
+      err.textContent = "❌ Please enter both API Key and Database URL";
+      console.log("❌ Validation failed");
+      return;
+    }
+    
+    try {
+      console.log("💾 Saving to localStorage...");
+      localStorage.setItem("FB_API_KEY", apiKeyI.value);
+      localStorage.setItem("FB_DATABASE_URL", dbUrlI.value);
+      
+      console.log("✅ Saved successfully!");
+      console.log("API Key saved:", apiKeyI.value.substring(0, 10) + "...");
+      console.log("DB URL saved:", dbUrlI.value.substring(0, 30) + "...");
+      
+      err.style.color = "#10B981";
+      err.textContent = "✅ Saved! Reloading app...";
+      saveBtn.disabled = true;
+      saveBtn.textContent = "⏳ Loading...";
+      
+      // Wait 1 second then reload
+      setTimeout(() => {
+        console.log("🔄 Reloading page...");
+        window.location.reload();
+      }, 1000);
+    } catch (e) {
+      console.error("❌ Error:", e);
+      err.textContent = "❌ Error saving data: " + e.message;
+    }
+  };
+  
+  content.append(
+    el("div", { style: { background: "#FEF3C7", padding: "12px", borderRadius: "8px", marginBottom: "16px" } },
+      el("p", { style: { fontSize: "12px", color: "#92400E", fontWeight: "700", marginBottom: "8px" } }, "⚠️ First Time Setup Required"),
+      el("p", { style: { fontSize: "11px", color: "#92400E", lineHeight: "1.6" } }, "Enter your Firebase credentials to enable cloud data sync.")
+    ),
+    el("label", {}, "1️⃣ Firebase API Key"),
+    apiKeyI,
+    el("p", { style: { fontSize: "10px", color: C.muted, marginBottom: "12px" } }, "Find at: firebase.google.com → Project Settings → API Key"),
+    el("label", {}, "2️⃣ Database URL"),
+    dbUrlI,
+    el("p", { style: { fontSize: "10px", color: C.muted, marginBottom: "12px" } }, "Format: https://your-project.firebasedatabase.app"),
+    err,
+    saveBtn,
+    el("div", { style: { background: "#ECFDF5", padding: "12px", borderRadius: "8px", marginTop: "16px", fontSize: "11px", color: "#047857", lineHeight: "1.8" } },
+      el("p", { style: { fontWeight: "700", marginBottom: "6px" } }, "📌 Step-by-Step:"),
+      el("ol", { style: { paddingLeft: "16px" } },
+        el("li", {}, "Go to firebase.google.com"),
+        el("li", {}, "Click 'Get Started' → 'Create a project'"),
+        el("li", {}, "Name it 'Medistar Hospital OPD'"),
+        el("li", {}, "Click 'Realtime Database' → 'Create Database'"),
+        el("li", {}, "Choose 'Test mode' → Select your region"),
+        el("li", {}, "Copy the Database URL (https://...)"),
+        el("li", {}, "Go to Settings → Project Settings"),
+        el("li", {}, "Copy your Web API Key"),
+        el("li", {}, "Paste both above & click Save ✅")
+      )
+    )
+  );
+  root.appendChild(content);
+}
+
+function renderLanding() {
+  const root = document.getElementById("root");
+  root.appendChild(el("div", { className: "header" }, "Medistar Hospital OPD"));
+  
+  root.appendChild(el("div", { className: "content", style: { display: "flex", flexDirection: "column", justifyContent: "center", alignItems: "center", textAlign: "center" } },
+    el("div", { style: { fontSize: "48px", marginBottom: "16px" } }, "🏥"),
+    el("h1", { style: { fontSize: "24px", fontWeight: "800", marginBottom: "8px" } }, "Medistar Hospital"),
+    el("p", { style: { fontSize: "13px", color: C.muted, marginBottom: "32px" } }, "OPD Management System"),
+    el("button", { className: "btn-primary", onclick: () => { state.screen = "patient"; render(); } }, "👤 Patient Portal"),
+    el("button", { className: "btn-primary", onclick: () => { state.screen = "admin"; render(); } }, "🏥 Doctor / Admin"),
+    el("button", { className: "btn-primary", onclick: () => { state.screen = "nursing"; render(); } }, "👩‍⚕️ Nursing Staff"),
+    el("button", { className: "btn-secondary", style: { marginTop: "20px" }, onclick: () => { localStorage.removeItem("FB_API_KEY"); localStorage.removeItem("FB_DATABASE_URL"); window.location.reload(); } }, "🔧 Change Firebase Config")
+  ));
+}
+
+function renderPatient() {
+  const root = document.getElementById("root");
+  root.appendChild(el("div", { className: "header" }, "👤 Patient Portal"));
+  
+  if (!state.currentPatient) {
+    const phone = el("input", { type: "tel", placeholder: "10-digit phone", inputMode: "numeric" });
+    const pin = el("input", { type: "password", placeholder: "4-digit PIN", maxLength: "4", inputMode: "numeric" });
+    const err = el("div", { className: "error" });
+    
+    root.appendChild(el("div", { className: "content" },
+      el("div", { style: { textAlign: "center", marginBottom: "20px", fontSize: "36px" } }, "🔑"),
+      el("h2", { style: { fontSize: "16px", fontWeight: "700", marginBottom: "16px" } }, "Patient Login"),
+      el("label", {}, "Phone Number"),
+      phone,
+      el("label", {}, "PIN"),
+      pin,
+      err,
+      el("button", { className: "btn-primary", onclick: async () => {
+        const p = phone.value.replace(/\D/g, "");
+        const pi = pin.value;
+        if (p.length !== 10 || pi.length !== 4) { err.textContent = "Invalid phone or PIN"; return; }
+        
+        const patients = await fbRead("patients") || {};
+        const patient = Object.values(patients).find(x => x.phone === p && x.pin === pi);
+        
+        if (patient) {
+          state.currentPatient = patient;
+          render();
+        } else {
+          err.textContent = "Incorrect phone or PIN";
+        }
+      } }, "Login"),
+      el("button", { className: "btn-primary", onclick: () => { state.screen = "patient-reg"; render(); } }, "📝 New Patient - Register"),
+      el("button", { className: "btn-secondary", onclick: () => { state.screen = "landing"; render(); } }, "← Back")
+    ));
+  } else {
+    const p = state.currentPatient;
+    const content = el("div", { className: "content" });
+    
+    content.append(
+      el("h2", { style: { fontSize: "16px", fontWeight: "700", marginBottom: "12px" } }, "📋 Your Information"),
+      el("div", { className: "card" },
+        el("p", { style: { fontSize: "12px", fontWeight: "700", color: C.muted } }, "Name"),
+        el("p", { style: { fontSize: "14px", marginBottom: "8px" } }, p.name),
+        el("p", { style: { fontSize: "12px", fontWeight: "700", color: C.muted } }, "Phone"),
+        el("p", { style: { fontSize: "14px", marginBottom: "8px" } }, p.phone),
+        el("p", { style: { fontSize: "12px", fontWeight: "700", color: C.muted } }, "City"),
+        el("p", { style: { fontSize: "14px", marginBottom: "8px" } }, p.city),
+        el("p", { style: { fontSize: "12px", fontWeight: "700", color: C.muted } }, "Complaint"),
+        el("p", { style: { fontSize: "14px" } }, p.complaint)
+      ),
+      
+      el("h2", { style: { fontSize: "16px", fontWeight: "700", marginBottom: "12px", marginTop: "16px" } }, "💊 Prescriptions"),
+      el("div", { id: "rxContainer", className: "loading" }, "Loading prescriptions...")
+    );
+    
+    root.appendChild(content);
+    
+    // Load prescriptions
+    fbRead("prescriptions").then(allRx => {
+      const rxContainer = document.getElementById("rxContainer");
+      rxContainer.innerHTML = "";
+      
+      const userRx = Object.values(allRx || {}).filter(x => x.patientPhone === p.phone);
+      
+      if (userRx.length === 0) {
+        rxContainer.appendChild(el("div", { className: "card", style: { background: "#FEF3C7", color: "#92400E" } }, "No prescriptions yet"));
+      } else {
+        userRx.forEach((r, i) => {
+          rxContainer.appendChild(el("div", { className: "card" },
+            el("p", { style: { fontSize: "11px", color: C.muted, marginBottom: "8px" } }, "Prescription " + (i + 1)),
+            el("p", { style: { fontSize: "13px", marginBottom: "8px", whiteSpace: "pre-wrap" } }, r.notes),
+            r.files && r.files.length > 0 ? el("div", {}, ...r.files.map(f => el("img", { src: f, style: { width: "100%", maxWidth: "300px", borderRadius: "6px", marginBottom: "8px", border: "1px solid #D1FAE5" } }))) : null
+          ));
+        });
+      }
+    });
+    
+    content.appendChild(el("button", { className: "btn-secondary", style: { marginTop: "20px" }, onclick: () => { state.currentPatient = null; render(); } }, "← Logout"));
+  }
+}
+
+function renderPatientReg() {
+  const root = document.getElementById("root");
+  root.appendChild(el("div", { className: "header" }, "📝 Registration"));
+  
+  let step = 1;
+  const renderStep = () => {
+    const content = el("div", { className: "content" });
+    
+    if (step === 1) {
+      const name = el("input", { placeholder: "Full Name" });
+      const phone = el("input", { type: "tel", placeholder: "10-digit phone", inputMode: "numeric" });
+      const city = el("input", { placeholder: "City" });
+      const addr = el("textarea", { placeholder: "Address" });
+      const err = el("div", { className: "error" });
+      
+      content.append(
+        el("h2", { style: { fontSize: "14px", fontWeight: "700", marginBottom: "12px" } }, "Step 1/2: Personal Details"),
+        el("label", {}, "Name"), name,
+        el("label", {}, "Phone"), phone,
+        el("label", {}, "City"), city,
+        el("label", {}, "Address"), addr,
+        err,
+        el("button", { className: "btn-primary", onclick: () => {
+          if (!name.value || !phone.value || !city.value) { err.textContent = "Fill all fields"; return; }
+          state.form.name = name.value;
+          state.form.phone = phone.value.replace(/\D/g, "");
+          state.form.city = city.value;
+          state.form.address = addr.value;
+          step = 2;
+          renderStep();
+        } }, "Next →"),
+        el("button", { className: "btn-secondary", onclick: () => { state.screen = "patient"; state.form = {}; render(); } }, "← Back")
+      );
+    } else {
+      const complaint = el("textarea", { placeholder: "What's your main complaint?" });
+      const duration = el("input", { placeholder: "Since when?" });
+      const meds = el("textarea", { placeholder: "Current medicines (optional)" });
+      const allergies = el("input", { placeholder: "Allergies (optional)" });
+      const notes = el("textarea", { placeholder: "Any other notes (optional)" });
+      const fileInp = el("input", { type: "file", accept: "image/*", multiple: true, style: { display: "none" } });
+      const upBtn = el("button", { className: "btn-primary", onclick: () => fileInp.click() }, "📸 Upload Images (Optional)");
+      let files = [];
+      fileInp.onchange = (e) => { files = Array.from(e.target.files); upBtn.textContent = "📸 " + files.length + " selected"; };
+      const err = el("div", { className: "error" });
+      
+      content.append(
+        el("h2", { style: { fontSize: "14px", fontWeight: "700", marginBottom: "12px" } }, "Step 2/2: Medical History"),
+        el("label", {}, "Chief Complaint"), complaint,
+        el("label", {}, "Duration"), duration,
+        el("label", {}, "Medicines"), meds,
+        el("label", {}, "Allergies"), allergies,
+        el("label", {}, "Notes"), notes,
+        upBtn, fileInp,
+        err,
+        el("button", { className: "btn-primary", onclick: async () => {
+          if (!complaint.value) { err.textContent = "Enter your complaint"; return; }
+          state.form.complaint = complaint.value;
+          state.form.duration = duration.value;
+          state.form.meds = meds.value;
+          state.form.allergies = allergies.value;
+          state.form.notes = notes.value;
+          state.form.images = [];
+          
+          for (let f of files) {
+            await new Promise(r => {
+              const reader = new FileReader();
+              reader.onload = (e) => { state.form.images.push(e.target.result); r(); };
+              reader.readAsDataURL(f);
+            });
+          }
+          
+          const pin = String(Math.floor(1000 + Math.random() * 9000));
+          const patient = { ...state.form, pin, id: "p_" + Date.now(), timestamp: new Date().toISOString() };
+          
+          await fbWrite("patients/p_" + Date.now(), patient);
+          alert("✅ Success!\nYour PIN: " + pin + "\n\nSave this PIN!");
+          
+          state.screen = "patient";
+          state.form = {};
+          render();
+        } }, "✅ Register"),
+        el("button", { className: "btn-secondary", onclick: () => { step = 1; renderStep(); } }, "← Back")
+      );
+    }
+    
+    root.innerHTML = "";
+    root.appendChild(el("div", { className: "header" }, "📝 Registration"));
+    root.appendChild(content);
+  };
+  
+  renderStep();
+}
+
+function renderAdmin() {
+  const root = document.getElementById("root");
+  root.appendChild(el("div", { className: "header" }, "🏥 Doctor / Admin"));
+  
+  const pass = el("input", { type: "password", placeholder: "Enter password" });
+  const err = el("div", { className: "error" });
+  
+  root.appendChild(el("div", { className: "content" },
+    el("div", { style: { textAlign: "center", marginBottom: "20px", fontSize: "36px" } }, "🔐"),
+    el("h2", { style: { fontSize: "16px", fontWeight: "700", marginBottom: "16px" } }, "Admin Login"),
+    el("label", {}, "Password"), pass,
+    err,
+    el("button", { className: "btn-primary", onclick: () => {
+      if (pass.value === "Medistar@akola") {
+        state.screen = "admin-dash";
+        render();
+      } else {
+        err.textContent = "Incorrect password";
+      }
+    } }, "Login"),
+    el("button", { className: "btn-secondary", onclick: () => { state.screen = "landing"; render(); } }, "← Back")
+  ));
+}
+
+function renderAdminDash() {
+  const root = document.getElementById("root");
+  root.appendChild(el("div", { className: "header" }, "🏥 Admin Dashboard"));
+  
+  const content = el("div", { className: "content" });
+  content.appendChild(el("div", { className: "loading" }, "Loading patients..."));
+  
+  root.appendChild(content);
+  
+  fbRead("patients").then(patients => {
+    content.innerHTML = "";
+    
+    if (!patients || Object.keys(patients).length === 0) {
+      content.appendChild(el("div", { className: "card", style: { textAlign: "center", marginTop: "20px" } }, "No patients yet"));
+    } else {
+      content.append(
+        el("h2", { style: { fontSize: "14px", fontWeight: "700", marginBottom: "12px" } }, "📋 Patients (" + Object.keys(patients).length + ")")
+      );
+      
+      Object.values(patients).forEach(p => {
+        content.appendChild(el("div", { className: "card", onclick: () => { state.selectedPatient = p; state.screen = "admin-patient"; render(); }, style: { cursor: "pointer" } },
+          el("p", { style: { fontSize: "13px", fontWeight: "600", marginBottom: "3px" } }, p.name),
+          el("p", { style: { fontSize: "11px", color: C.muted } }, "📞 " + p.phone + " | 📍 " + p.city)
+        ));
+      });
+    }
+    
+    content.appendChild(el("button", { className: "btn-secondary", style: { marginTop: "20px" }, onclick: () => { state.screen = "landing"; render(); } }, "← Logout"));
+  });
+}
+
+function renderAdminPatient() {
+  const root = document.getElementById("root");
+  root.appendChild(el("div", { className: "header" }, "👤 " + state.selectedPatient.name));
+  
+  const p = state.selectedPatient;
+  const content = el("div", { className: "content" });
+  
+  content.append(
+    el("h3", { style: { fontSize: "13px", fontWeight: "700", marginBottom: "8px" } }, "📋 Personal Info"),
+    el("div", { className: "card" },
+      el("p", { style: { fontSize: "11px", fontWeight: "700", color: C.muted } }, "Phone"),
+      el("p", { style: { fontSize: "13px", marginBottom: "8px" } }, p.phone),
+      el("p", { style: { fontSize: "11px", fontWeight: "700", color: C.muted } }, "Complaint"),
+      el("p", { style: { fontSize: "13px" } }, p.complaint)
+    ),
+    
+    p.images && p.images.length > 0 ? el("div", { style: { marginTop: "12px" } },
+      el("h3", { style: { fontSize: "13px", fontWeight: "700", marginBottom: "8px" } }, "📸 Patient's Images (" + p.images.length + ")"),
+      el("div", { style: { display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: "8px" } },
+        ...p.images.map(img => el("img", { src: img, style: { width: "100%", borderRadius: "6px", aspectRatio: "1", objectFit: "cover" } }))
+      )
+    ) : null,
+    
+    el("h3", { style: { fontSize: "13px", fontWeight: "700", marginBottom: "8px", marginTop: "12px" } }, "💊 Upload Prescription"),
+    el("div", { style: { marginBottom: "8px" } },
+      el("label", {}, "Notes/Advice"),
+      el("textarea", { id: "rxNotes" })
+    ),
+    el("input", { type: "file", accept: "image/*", multiple: true, id: "rxFiles", style: { display: "none" } }),
+    el("button", { className: "btn-primary", style: { marginBottom: "8px" }, onclick: () => document.getElementById("rxFiles").click() }, "📸 Select Images"),
+    el("button", { className: "btn-primary", onclick: async () => {
+      const notes = document.getElementById("rxNotes").value;
+      const files = document.getElementById("rxFiles").files;
+      if (!notes && files.length === 0) { alert("Enter notes or select images"); return; }
+      const fileData = [];
+      for (let f of files) {
+        await new Promise(r => { const reader = new FileReader(); reader.onload = (e) => { fileData.push(e.target.result); r(); }; reader.readAsDataURL(f); });
+      }
+      const rx = { id: "rx_" + Date.now(), patientPhone: p.phone, patientName: p.name, notes, files: fileData, uploadedAt: new Date().toISOString() };
+      await fbWrite("prescriptions/rx_" + Date.now(), rx);
+      alert("✅ Prescription uploaded!");
+      state.selectedPatient = null;
+      state.screen = "admin-dash";
+      render();
+    } }, "Save Prescription"),
+    
+    el("button", { className: "btn-secondary", style: { marginTop: "20px" }, onclick: () => { state.selectedPatient = null; state.screen = "admin-dash"; render(); } }, "← Back")
+  );
+  
+  root.appendChild(content);
+}
+
+function renderNursing() {
+  const root = document.getElementById("root");
+  root.appendChild(el("div", { className: "header" }, "👩‍⚕️ Nursing Staff"));
+  
+  const pin = el("input", { type: "password", placeholder: "Enter PIN", maxLength: "4", inputMode: "numeric" });
+  const err = el("div", { className: "error" });
+  
+  root.appendChild(el("div", { className: "content" },
+    el("div", { style: { textAlign: "center", marginBottom: "20px", fontSize: "36px" } }, "👩‍⚕️"),
+    el("h2", { style: { fontSize: "16px", fontWeight: "700", marginBottom: "16px" } }, "Nursing Staff Login"),
+    el("label", {}, "PIN"), pin,
+    err,
+    el("button", { className: "btn-primary", onclick: () => {
+      if (pin.value === "5678") {
+        state.screen = "nursing-dash";
+        render();
+      } else {
+        err.textContent = "Incorrect PIN";
+      }
+    } }, "Login"),
+    el("button", { className: "btn-secondary", onclick: () => { state.screen = "landing"; render(); } }, "← Back")
+  ));
+}
+
+function renderNursingDash() {
+  const root = document.getElementById("root");
+  root.appendChild(el("div", { className: "header" }, "👩‍⚕️ Follow-ups"));
+  
+  const content = el("div", { className: "content" });
+  content.appendChild(el("div", { className: "loading" }, "Loading follow-ups..."));
+  
+  root.appendChild(content);
+  
+  fbRead("followups").then(followups => {
+    content.innerHTML = "";
+    
+    const allFollowups = Object.values(followups || {});
+    const pending = allFollowups.filter(f => !f.sent);
+    
+    content.append(
+      el("h2", { style: { fontSize: "14px", fontWeight: "700", marginBottom: "12px" } }, "📞 Pending Follow-ups (" + pending.length + ")")
+    );
+    
+    if (pending.length === 0) {
+      content.appendChild(el("div", { className: "card", style: { background: "#ECFDF5", color: "#047857" } }, "✅ No pending follow-ups"));
+    } else {
+      pending.forEach(fu => {
+        content.appendChild(el("div", { className: "card", style: { borderLeft: "4px solid #0F6E56" } },
+          el("p", { style: { fontSize: "13px", fontWeight: "600", marginBottom: "4px" } }, fu.patientName),
+          el("p", { style: { fontSize: "11px", color: C.muted, marginBottom: "6px" } }, "📅 " + fu.scheduledDate + " 🕐 " + fu.scheduledTime),
+          fu.notes ? el("p", { style: { fontSize: "11px", color: C.muted, marginBottom: "8px" } }, "📝 " + fu.notes) : null,
+          el("button", { className: "btn-primary", style: { marginBottom: "6px" }, onclick: () => {
+            const msg = `Hi ${fu.patientName}, reminder: your follow-up at Medistar Hospital is on ${fu.scheduledDate} at ${fu.scheduledTime}. Please arrive on time!`;
+            window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank");
+          } }, "💬 Send WhatsApp"),
+          el("button", { className: "btn-secondary", style: { fontSize: "12px" }, onclick: async () => {
+            fu.sent = true;
+            fu.sentAt = new Date().toISOString();
+            await fbWrite("followups/" + fu.id, fu);
+            render();
+          } }, "✓ Mark Done")
+        ));
+      });
+    }
+    
+    content.appendChild(el("button", { className: "btn-secondary", style: { marginTop: "20px" }, onclick: () => { state.screen = "landing"; render(); } }, "← Logout"));
+  });
+}
+
+render();
+</script>
+</body>
+</html>
